@@ -24,7 +24,7 @@ function http_serve_static --no-scope-shadowing --argument-names public_dir requ
         http_respond 404 'Not Found'
         return
     end
-    if not test -f "$requested"; or not test -r "$asset"
+    if not test -f "$requested"; or not test -r "$asset"; or test "$asset" -ef "$FISHY_ACCESS_LOG"
         http_respond 404 'Not Found'
         return
     end

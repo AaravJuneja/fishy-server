@@ -8,7 +8,129 @@ end
 
 if test (count $argv) -eq 1; and test "$argv[1]" = --check-runtime
     printf 'Fish %s is supported.\n' "$version"
-else
-    printf 'Usage: fishy --check-runtime\n' >&2
+    exit 0
+end
+
+function fishy_error
+    printf 'Error: %s\n' "$argv" >&2
     exit 2
 end
+
+argparse --name fishy --max-args 0 h/help port= bind= socket= root= max-connection-time= -- $argv
+or exit 2
+
+if set -q _flag_help
+    printf '%s\n' 'Usage: fishy [OPTIONS]' '' \
+        '  --port PORT                TCP port (default: 8080)' \
+        '  --bind ADDRESS             IPv4 or IPv6 address (default: 127.0.0.1)' \
+        '  --socket PATH              Listen on a Unix socket instead of TCP' \
+        '  --root PATH                Document root (default: public/ in this checkout)' \
+        '  --max-connection-time SEC  Idle timeout in seconds (default: 30)' \
+        '  --check-runtime            Check the running Fish version' \
+        '  -h, --help                 Show this help'
+    exit 0
+end
+
+command -q socat; or fishy_error 'Install socat to listen for connections.'
+
+set -l checkout (path resolve --null-out -- (path dirname -- (status filename))/.. | string split0)
+set -p fish_function_path "$checkout/lib/functions"
+
+set -l root "$checkout/public"
+if test -n "$FISHY_ROOT"
+    set root "$FISHY_ROOT"
+end
+if set -q _flag_root
+    test -n "$_flag_root"; or fishy_error '--root needs a path.'
+    set root "$_flag_root"
+end
+set -lx FISHY_ROOT (path resolve --null-out -- "$root" | string split0)
+
+set -l connection_time 30
+if set -q _flag_max_connection_time
+    set connection_time "$_flag_max_connection_time"
+end
+string match --quiet --regex '^[1-9][0-9]*\z' -- "$connection_time"
+or fishy_error '--max-connection-time must be a positive number of seconds.'
+
+set -l socat_special '([\\\\",:!()\[\]{} \t\x27])'
+set -l label
+set -l socat_address
+if set -q _flag_socket
+    if set -q _flag_bind; or set -q _flag_port
+        fishy_error '--socket cannot be combined with --bind or --port.'
+    end
+    if test -z "$_flag_socket"; or string match --quiet --regex '[[:cntrl:]]' -- "$_flag_socket"
+        fishy_error '--socket needs a path without control characters.'
+    end
+    set -l socket_path "$_flag_socket"
+    if not string match --quiet '/*' -- "$socket_path"
+        set socket_path "$PWD/$socket_path"
+    end
+    set socket_path (path normalize -- "$socket_path")
+    set label "Unix socket: $socket_path"
+    set -l escaped_path "$(string replace --all --regex "$socat_special" '\\\\$1' -- "$socket_path")"
+    set socat_address "UNIX-LISTEN:$escaped_path,fork"
+else
+    set -l port 8080
+    if set -q _flag_port
+        set port "$_flag_port"
+    end
+    if not string match --quiet --regex '^[1-9][0-9]{0,4}\z' -- "$port"; or test "$port" -gt 65535
+        fishy_error '--port must be between 1 and 65535.'
+    end
+    set -l bind 127.0.0.1
+    if set -q _flag_bind
+        set bind "$_flag_bind"
+    end
+    set -l family 4
+    if string match --quiet --regex '^[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*\z' -- "$bind"
+        set family 6
+        set bind "[$bind]"
+    else if not string match --quiet --regex '^(?:[0-9]{1,3}\.){3}[0-9]{1,3}\z' -- "$bind"
+        fishy_error '--bind needs a numeric IPv4 or IPv6 address.'
+    end
+    set label "http://$bind:$port/"
+    set socat_address "TCP$family-LISTEN:$port,bind=$bind,reuseaddr,fork"
+end
+
+set -l worker_paths
+for worker_path in "$(status fish-path)" "$checkout/lib/handler.fish"
+    set -l escaped_path "$(string replace --all --regex "$socat_special" '\\\\$1' -- "$worker_path")"
+    set -a worker_paths "$(string replace --all --regex "$socat_special" '\\\\$1' -- "$escaped_path")"
+end
+
+umask 077
+ext_mkdir -p -- "$checkout/state"; or fishy_error 'Could not create the state directory.'
+set -lx FISHY_ACCESS_LOG "$checkout/state/access.log"
+if test -L "$FISHY_ACCESS_LOG"; or begin; test -e "$FISHY_ACCESS_LOG"; and not test -f "$FISHY_ACCESS_LOG"; end
+    fishy_error 'state/access.log must be a regular file.'
+end
+printf '' >> "$FISHY_ACCESS_LOG"; or fishy_error 'Could not open state/access.log for writing.'
+
+set -l missing
+for tool in cat mktemp rm wc
+    command -q "$tool"; or set -a missing "$tool"
+end
+if set -q missing[1]
+    printf 'Warning: static files are unavailable without %s.\n' (string join ', ' -- $missing) >&2
+else if not command -q file
+    printf 'Warning: file is unavailable. Unknown extensions use application/octet-stream.\n' >&2
+end
+
+set -l emphasis ''
+set -l reset ''
+if test -t 2; and test -n "$TERM"; and test "$TERM" != dumb; and test -z "$NO_COLOR"
+    if string match --quiet --regex '(^|;)0\z' -- "$COLORFGBG"
+        set emphasis (set_color --bold d4a24e)
+    else
+        set emphasis (set_color --bold)
+    end
+    set reset (set_color normal)
+end
+printf 'fishy\n  %s%s%s\n  Root  %s\n  Via   socat\n' "$emphasis" "$label" "$reset" (string escape -- "$FISHY_ROOT") >&2
+if test -t 2
+    printf '\n  Ctrl+C to stop\n' >&2
+end
+
+ext_socat -T "$connection_time" -t "$connection_time" "$socat_address" "EXEC:$worker_paths[1] --no-config $worker_paths[2]"

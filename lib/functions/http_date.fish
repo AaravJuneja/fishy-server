@@ -1,4 +1,4 @@
-function http_date --argument-names epoch
+function http_date --argument-names epoch format
     set -l days (math --scale=0 "floor($epoch / 86400)")
     set -l seconds (math "$epoch - $days * 86400")
     set -l weekday (math "(($days + 3) % 7 + 7) % 7 + 1")
@@ -17,6 +17,12 @@ function http_date --argument-names epoch
 
     set -l weekdays Mon Tue Wed Thu Fri Sat Sun
     set -l months Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec
+    set -l hour (math --scale=0 "$seconds / 3600")
+    set -l minute (math --scale=0 "($seconds % 3600) / 60")
+    set -l second (math "$seconds % 60")
     printf '%s, %02d %s %04d %02d:%02d:%02d GMT\n' "$weekdays[$weekday]" "$day" "$months[$month]" "$year" \
-        (math --scale=0 "$seconds / 3600") (math --scale=0 "($seconds % 3600) / 60") (math "$seconds % 60")
+        "$hour" "$minute" "$second"
+    if test "$format" = --include-iso
+        printf '%04d-%02d-%02dT%02d:%02d:%02dZ\n' "$year" "$month" "$day" "$hour" "$minute" "$second"
+    end
 end

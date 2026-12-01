@@ -43,8 +43,17 @@ function http_response_headers --no-scope-shadowing --argument-names code reason
         set now (math (path mtime -- "$script") + (path mtime --relative -- "$script"))
     end
 
+    set -l dates (http_date "$now" --include-iso)
+    if test -n "$FISHY_ACCESS_LOG"
+        set -l body_bytes "$content_length"
+        if test "$method" = HEAD
+            set body_bytes 0
+        end
+        printf '%s\t%s\t%s\t%s\t%s\n' "$dates[2]" "$method" "$request_target" "$code" "$body_bytes" >> "$FISHY_ACCESS_LOG"
+    end
+
     printf '%s %s %s\r\n' "$response_version" "$code" "$reason"
-    printf 'Date: %s\r\nServer: fishy\r\n' (http_date "$now")
+    printf 'Date: %s\r\nServer: fishy\r\n' "$dates[1]"
     printf 'Content-Type: %s\r\nContent-Length: %s\r\nConnection: close\r\n' "$content_type" "$content_length"
     if test "$code" = 405
         printf 'Allow: GET, HEAD\r\n'
@@ -54,7 +63,8 @@ end
 
 function http_handle_request
     set -l response_version HTTP/1.1
-    set -l method ''
+    set -l method -
+    set -l request_target -
     set -l line_limit 8192
     set -l header_limit 32768
     set -l header_count_limit 100
@@ -80,7 +90,8 @@ function http_handle_request
         return
     end
     set method "$fields[1]"
-    set -l target "$fields[2]"
+    set request_target "$fields[2]"
+    set -l target "$request_target"
     switch "$fields[3]"
         case HTTP/1.0 HTTP/1.1
             set response_version "$fields[3]"
