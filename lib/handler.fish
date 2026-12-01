@@ -30,6 +30,13 @@ function http_respond --no-scope-shadowing --argument-names code reason content_
         set body "$reason"\n
     end
 
+    http_response_headers "$code" "$reason" "$content_type" (http_byte_length "$body")
+    if test "$method" != HEAD
+        printf '%s' "$body"
+    end
+end
+
+function http_response_headers --no-scope-shadowing --argument-names code reason content_type content_length
     set -l now "$FISHY_NOW"
     if not string match --quiet --regex '^[0-9]{1,11}$' -- "$now"
         set -l script (status filename)
@@ -38,14 +45,11 @@ function http_respond --no-scope-shadowing --argument-names code reason content_
 
     printf '%s %s %s\r\n' "$response_version" "$code" "$reason"
     printf 'Date: %s\r\nServer: fishy\r\n' (http_date "$now")
-    printf 'Content-Type: %s\r\nContent-Length: %s\r\nConnection: close\r\n' "$content_type" (http_byte_length "$body")
+    printf 'Content-Type: %s\r\nContent-Length: %s\r\nConnection: close\r\n' "$content_type" "$content_length"
     if test "$code" = 405
         printf 'Allow: GET, HEAD\r\n'
     end
     printf '\r\n'
-    if test "$method" != HEAD
-        printf '%s' "$body"
-    end
 end
 
 function http_handle_request
@@ -56,6 +60,7 @@ function http_handle_request
     set -l header_count_limit 100
     set -l body_limit 1048576
     set -l token '[!#$%&\x27*+.^_`|~0-9A-Za-z-]+'
+    set -l authority_pattern '(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._~-]+)(?::[0-9]*)?'
 
     set -l request (http_read_line "$line_limit")
     switch $status
@@ -117,7 +122,7 @@ function http_handle_request
         switch (string lower -- "$header[1]")
             case host
                 set -l host_value (string trim --chars ' '\t -- "$header[2]")
-                if set -q host[1]; or not string match --quiet --regex '^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._~-]+)(:[0-9]+)?$' -- "$host_value"
+                if set -q host[1]; or not string match --quiet --regex "^$authority_pattern\z" -- "$host_value"
                     http_respond 400 'Bad Request'
                     return
                 end
@@ -156,6 +161,19 @@ function http_handle_request
         return
     end
 
+    set -l absolute (string match --ignore-case --regex --groups-only '^https?://([^/?#]*)(.*)\z' -- "$target")
+    if set -q absolute[1]
+        set host "$absolute[1]"
+        set -l path_char '(?:[A-Za-z0-9._~!$&\x27()*+,;=:@/-]|%[0-9A-Fa-f]{2})'
+        set -l path_query_pattern "$path_char*(?:\?(?:$path_char|[?])*)?"
+        if not string match --quiet --regex "^$authority_pattern\z" -- "$host"
+            or not string match --quiet --regex "^$path_query_pattern\z" -- "$absolute[2]"
+            http_respond 400 'Bad Request'
+            return
+        end
+        set target (string replace --regex '^/?' / -- "$absolute[2]")
+    end
+
     switch "$method"
         case GET HEAD
             if not string match --quiet --regex '^/[^#]*$' -- "$target"
@@ -166,7 +184,11 @@ function http_handle_request
             if test "$parts[1]" = /health
                 http_respond 200 OK 'text/plain; charset=utf-8' ok\n
             else
-                http_respond 404 'Not Found'
+                set -l public_dir "$FISHY_ROOT"
+                if test -z "$public_dir"
+                    set public_dir (path dirname -- (status filename))/../public
+                end
+                http_serve_static "$public_dir" "$parts[1]"
             end
         case POST PUT PATCH DELETE OPTIONS CONNECT TRACE
             http_respond 405 'Method Not Allowed'
