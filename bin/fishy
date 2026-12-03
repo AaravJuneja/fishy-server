@@ -16,11 +16,50 @@ function fishy_error
     exit 2
 end
 
+set -l checkout (path resolve --null-out -- (path dirname -- (status filename))/.. | string split0)
+set -l fish_path "$(status fish-path)"
+set -l handler "$checkout/lib/handler.fish"
+
+if test "$argv[1]" = replay
+    argparse --name 'fishy replay' --max-args 1 h/help profile= -- $argv[2..-1]
+    or exit 2
+
+    set -l usage 'Usage: fishy replay [--profile OUT] FILE'
+    if set -q _flag_help
+        printf '%s\n' "$usage" '' 'Write the raw HTTP response to stdout without starting a listener.' '' \
+            '  FILE           Raw HTTP request file' \
+            '  --profile OUT  Write Fish command timings to OUT' \
+            '  -h, --help     Show this help'
+        exit 0
+    end
+    set -q argv[1]; or fishy_error "$usage"
+    set -l request "$argv[1]"
+    test -f "$request"; or fishy_error "Not a request file: $(string escape -- "$request")"
+
+    set -l profile_arg
+    if set -q _flag_profile
+        test -n "$_flag_profile"; or fishy_error '--profile needs a path.'
+        if test "$request" -ef "$_flag_profile"
+            fishy_error 'The profile must be written to a different file than the request.'
+        end
+        if test -e "$_flag_profile"; and not test -f "$_flag_profile"
+            fishy_error '--profile needs a regular file.'
+        end
+        printf '' >> "$_flag_profile"; or fishy_error "Could not open profile: $(string escape -- "$_flag_profile")"
+        set profile_arg "--profile=$_flag_profile"
+    end
+
+    set -lx FISHY_ACCESS_LOG ''
+    exec "$fish_path" --no-config $profile_arg "$handler" < "$request"
+    exit $status
+end
+
 argparse --name fishy --max-args 0 h/help port= bind= socket= root= max-connection-time= -- $argv
 or exit 2
 
 if set -q _flag_help
-    printf '%s\n' 'Usage: fishy [OPTIONS]' '' \
+    printf '%s\n' 'Usage: fishy [OPTIONS]' \
+        '       fishy replay [--profile OUT] FILE' '' \
         '  --port PORT                TCP port (default: 8080)' \
         '  --bind ADDRESS             IPv4 or IPv6 address (default: 127.0.0.1)' \
         '  --socket PATH              Listen on a Unix socket instead of TCP' \
@@ -33,7 +72,6 @@ end
 
 command -q socat; or fishy_error 'Install socat to listen for connections.'
 
-set -l checkout (path resolve --null-out -- (path dirname -- (status filename))/.. | string split0)
 set -p fish_function_path "$checkout/lib/functions"
 
 set -l root "$checkout/public"
@@ -95,7 +133,7 @@ else
 end
 
 set -l worker_paths
-for worker_path in "$(status fish-path)" "$checkout/lib/handler.fish"
+for worker_path in "$fish_path" "$handler"
     set -l escaped_path "$(string replace --all --regex "$socat_special" '\\\\$1' -- "$worker_path")"
     set -a worker_paths "$(string replace --all --regex "$socat_special" '\\\\$1' -- "$escaped_path")"
 end
