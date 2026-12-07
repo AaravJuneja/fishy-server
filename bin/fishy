@@ -20,26 +20,60 @@ set -l checkout (path resolve --null-out -- (path dirname -- (status filename))/
 set -l fish_path "$(status fish-path)"
 set -l handler "$checkout/lib/handler.fish"
 
+if contains -- "$argv[1]" routes explain
+    set -l subcommand "$argv[1]"
+    set -l usage 'Usage: fishy routes'
+    set -l description 'List Fish page routes and their descriptions.'
+    set -l max_args 0
+    if test "$subcommand" = explain
+        set usage 'Usage: fishy explain PATH'
+        set description 'Show which page or file handles a URL path without running the page.'
+        set max_args 1
+    end
+    argparse --name "fishy $subcommand" --max-args "$max_args" h/help -- $argv[2..-1]
+    or exit 2
+    if set -q _flag_help
+        printf '%s\n' "$usage" '' "$description"
+        exit 0
+    end
+    set -p fish_function_path "$checkout/lib/functions"
+    source "$checkout/lib/routes.fish"
+    if test "$subcommand" = routes
+        fishy_routes "$checkout/pages"
+    else
+        set -q argv[1]; or fishy_error "$usage"
+        fishy_explain "$checkout" "$argv[1]"
+    end
+    exit $status
+end
+
 if test "$argv[1]" = replay
-    argparse --name 'fishy replay' --max-args 1 h/help profile= -- $argv[2..-1]
+    argparse --name 'fishy replay' --max-args 1 h/help profile= route= -- $argv[2..-1]
     or exit 2
 
     set -l usage 'Usage: fishy replay [--profile OUT] FILE'
     if set -q _flag_help
-        printf '%s\n' "$usage" '' 'Write the raw HTTP response to stdout without starting a listener.' '' \
+        printf '%s\n' "$usage" '       fishy replay [--profile OUT] --route PATH' '' \
+            'Write the raw HTTP response to stdout without starting a listener.' '' \
             '  FILE           Raw HTTP request file' \
+            '  --route PATH   Send a GET request for a URL path' \
             '  --profile OUT  Write Fish command timings to OUT' \
             '  -h, --help     Show this help'
         exit 0
     end
-    set -q argv[1]; or fishy_error "$usage"
-    set -l request "$argv[1]"
-    test -f "$request"; or fishy_error "Not a request file: $(string escape -- "$request")"
+    if set -q _flag_route
+        not set -q argv[1]; or fishy_error 'Choose either a request file or --route.'
+        string match --quiet --regex '^/[\x21-\x22\x24-\x7e]*\z' -- "$_flag_route"
+        or fishy_error '--route needs a URL path such as /health.'
+    else
+        set -q argv[1]; or fishy_error "$usage"
+        test -f "$argv[1]"; or fishy_error "Not a request file: $(string escape -- "$argv[1]")"
+    end
 
     set -l profile_arg
     if set -q _flag_profile
         test -n "$_flag_profile"; or fishy_error '--profile needs a path.'
-        if test "$request" -ef "$_flag_profile"
+        if not set -q _flag_route; and test "$argv[1]" -ef "$_flag_profile"
             fishy_error 'The profile must be written to a different file than the request.'
         end
         if test -e "$_flag_profile"; and not test -f "$_flag_profile"
@@ -51,7 +85,11 @@ if test "$argv[1]" = replay
 
     set -lx FISHY_ACCESS_LOG ''
     set -lx FISHY_ERROR_LOG ''
-    exec "$fish_path" --no-config $profile_arg "$handler" < "$request"
+    if set -q _flag_route
+        printf 'GET %s HTTP/1.1\r\nHost: localhost\r\n\r\n' "$_flag_route" | "$fish_path" --no-config $profile_arg "$handler"
+        exit $status
+    end
+    exec "$fish_path" --no-config $profile_arg "$handler" < "$argv[1]"
     exit $status
 end
 
@@ -60,7 +98,10 @@ or exit 2
 
 if set -q _flag_help
     printf '%s\n' 'Usage: fishy [OPTIONS]' \
-        '       fishy replay [--profile OUT] FILE' '' \
+        '       fishy routes' \
+        '       fishy explain PATH' \
+        '       fishy replay [--profile OUT] FILE' \
+        '       fishy replay [--profile OUT] --route PATH' '' \
         '  --port PORT                TCP port (default: 8080)' \
         '  --bind ADDRESS             IPv4 or IPv6 address (default: 127.0.0.1)' \
         '  --socket PATH              Listen on a Unix socket instead of TCP' \

@@ -1,16 +1,6 @@
 function http_serve_static --no-scope-shadowing --argument-names public_dir decoded
-    set -l root (path resolve --null-out -- "$public_dir" | string split0)
-    set -l root_prefix (string escape --style=regex -- "$root")
-    set -l requested "$root$decoded"
-    if test -d "$requested"
-        set requested "$requested/index.html"
-    end
-    set -l asset (path resolve --null-out -- "$requested" | string split0)
-    if test "$root" != /; and not string match --quiet --regex "^$root_prefix/" -- "$asset"
-        http_respond 404 'Not Found'
-        return
-    end
-    if not test -f "$requested"; or not test -r "$asset"; or test "$asset" -ef "$FISHY_ACCESS_LOG"; or test "$asset" -ef "$FISHY_ERROR_LOG"
+    set -l files (http_static_path "$public_dir" "$decoded" | string split0)
+    if not set -q files[2]
         http_respond 404 'Not Found'
         return
     end
@@ -25,14 +15,14 @@ function http_serve_static --no-scope-shadowing --argument-names public_dir deco
         return
     end
 
-    set -l size (ext_cat < "$asset" > "$snapshot"; and ext_wc -c < "$snapshot")
+    set -l size (ext_cat < "$files[2]" > "$snapshot"; and ext_wc -c < "$snapshot")
     if test $status -ne 0
         ext_rm -f -- "$snapshot"
         http_respond 500 'Internal Server Error'
         return
     end
     set size (string trim -- "$size")
-    set -l content_type (http_static_type "$requested" "$snapshot")
+    set -l content_type (http_static_type "$files[1]" "$snapshot")
     set -l text
     if test "$method" != HEAD; and test "$size" -le 65536; and string match --quiet --regex '^(text/|application/(json|xml)\z|image/svg\+xml\z)' -- "$content_type"
         read --null --delimiter '' text < "$snapshot"

@@ -207,7 +207,7 @@ function http_handle_request
             return
     end
     if test "$method" = OPTIONS -a "$target" = '*'
-        set allow 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS'
+        set allow (http_page_allow GET POST PUT PATCH DELETE)
         http_respond 204 'No Content'
         return
     end
@@ -233,18 +233,14 @@ function http_handle_request
         return
     end
 
-    if string match --quiet --regex --ignore-case '%(?:[01][0-9a-f]|7f)' -- "$parts[1]"
-        http_respond 400 'Bad Request'
-        return
-    end
-    set -l decoded (string unescape --style=url -- "$parts[1]")
-    if not set -q decoded[1]
-        http_respond 400 'Bad Request'
-        return
-    end
-    if string match --quiet --regex '/\.\.(?:/|\z)' -- "$decoded"
-        http_respond 404 'Not Found'
-        return
+    set -l decoded "$(http_decode_path "$parts[1]")"
+    switch $status
+        case 1
+            http_respond 400 'Bad Request'
+            return
+        case 2
+            http_respond 404 'Not Found'
+            return
     end
 
     if test -d "$fishy_lib/../pages"; and http_serve_page "$decoded" "$parts[2]"

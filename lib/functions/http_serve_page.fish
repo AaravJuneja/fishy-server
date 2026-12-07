@@ -1,13 +1,6 @@
 function http_serve_page --no-scope-shadowing --argument-names decoded raw_query
-    set -l pages (path resolve --null-out -- "$fishy_lib/../pages" | string split0)
     set -l route (path normalize -- "$decoded")
-    set -l requested "$pages$route.fish"
-    if test "$route" = /
-        set requested "$pages/index.fish"
-    end
-    test -f "$requested"; or return 1
-    set -l page (path resolve --null-out -- "$requested" | string split0)
-    string match --quiet --regex "^$(string escape --style=regex -- "$pages")/" -- "$page"; or return 1
+    set -l page (http_page_path "$fishy_lib/../pages" "$route" | string split0); or return 1
 
     source "$fishy_lib/page.fish"
     set -g req_method "$method"
@@ -28,21 +21,22 @@ function http_serve_page --no-scope-shadowing --argument-names decoded raw_query
         return 0
     end
 
-    set -l methods
+    set -l declared
     for candidate in GET POST PUT PATCH DELETE
         if functions --query "$candidate"
-            set -a methods "$candidate"
-            if test "$candidate" = GET
-                set -a methods HEAD
-            end
+            set -a declared "$candidate"
         end
     end
-    set -l allow (string join ', ' -- $methods OPTIONS)
+    set -l allow (http_page_allow $declared)
     if test "$method" = OPTIONS
         http_respond 204 'No Content'
         return 0
     end
-    if not contains -- "$method" $methods
+    set -l page_method "$method"
+    if test "$method" = HEAD
+        set page_method GET
+    end
+    if not contains -- "$page_method" $declared
         http_respond 405 'Method Not Allowed'
         return 0
     end
@@ -69,10 +63,6 @@ function http_serve_page --no-scope-shadowing --argument-names decoded raw_query
         end
     end
 
-    set -l page_method "$method"
-    if test "$method" = HEAD
-        set page_method GET
-    end
     set -g fishy_page_response 200 OK 'text/html; charset=utf-8'
     set -l page_status
     set -l body (begin
