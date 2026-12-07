@@ -50,6 +50,7 @@ if test "$argv[1]" = replay
     end
 
     set -lx FISHY_ACCESS_LOG ''
+    set -lx FISHY_ERROR_LOG ''
     exec "$fish_path" --no-config $profile_arg "$handler" < "$request"
     exit $status
 end
@@ -141,10 +142,14 @@ end
 umask 077
 ext_mkdir -p -- "$checkout/state"; or fishy_error 'Could not create the state directory.'
 set -lx FISHY_ACCESS_LOG "$checkout/state/access.log"
-if test -L "$FISHY_ACCESS_LOG"; or begin; test -e "$FISHY_ACCESS_LOG"; and not test -f "$FISHY_ACCESS_LOG"; end
-    fishy_error 'state/access.log must be a regular file.'
+set -lx FISHY_ERROR_LOG "$checkout/state/error.log"
+for log_path in "$FISHY_ACCESS_LOG" "$FISHY_ERROR_LOG"
+    set -l log_name (path basename -- "$log_path")
+    if test -L "$log_path"; or begin; test -e "$log_path"; and not test -f "$log_path"; end
+        fishy_error "state/$log_name must be a regular file."
+    end
+    printf '' >> "$log_path"; or fishy_error "Could not open state/$log_name for writing."
 end
-printf '' >> "$FISHY_ACCESS_LOG"; or fishy_error 'Could not open state/access.log for writing.'
 
 set -l missing
 for tool in cat mktemp rm wc

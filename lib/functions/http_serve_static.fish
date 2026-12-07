@@ -1,18 +1,4 @@
-function http_serve_static --no-scope-shadowing --argument-names public_dir request_path
-    if string match --quiet --regex --ignore-case '%(?:[01][0-9a-f]|7f)' -- "$request_path"
-        http_respond 400 'Bad Request'
-        return
-    end
-    set -l decoded (string unescape --style=url -- "$request_path")
-    if not set -q decoded[1]
-        http_respond 400 'Bad Request'
-        return
-    end
-    if string match --quiet --regex '/\.\.(?:/|\z)' -- "$decoded"
-        http_respond 404 'Not Found'
-        return
-    end
-
+function http_serve_static --no-scope-shadowing --argument-names public_dir decoded
     set -l root (path resolve --null-out -- "$public_dir" | string split0)
     set -l root_prefix (string escape --style=regex -- "$root")
     set -l requested "$root$decoded"
@@ -24,8 +10,12 @@ function http_serve_static --no-scope-shadowing --argument-names public_dir requ
         http_respond 404 'Not Found'
         return
     end
-    if not test -f "$requested"; or not test -r "$asset"; or test "$asset" -ef "$FISHY_ACCESS_LOG"
+    if not test -f "$requested"; or not test -r "$asset"; or test "$asset" -ef "$FISHY_ACCESS_LOG"; or test "$asset" -ef "$FISHY_ERROR_LOG"
         http_respond 404 'Not Found'
+        return
+    end
+    if test "$method" = OPTIONS
+        http_respond 204 'No Content'
         return
     end
 

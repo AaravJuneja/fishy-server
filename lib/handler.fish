@@ -1,4 +1,5 @@
-set -p fish_function_path (path dirname -- (status filename))/functions
+set -g fishy_lib (path dirname -- (status filename))
+set -p fish_function_path "$fishy_lib/functions"
 
 function http_read_line --argument-names limit
     set -l line ''
@@ -30,7 +31,11 @@ function http_respond --no-scope-shadowing --argument-names code reason content_
         set body "$reason"\n
     end
 
-    http_response_headers "$code" "$reason" "$content_type" (http_byte_length "$body")
+    switch "$code"
+        case 204 205 304
+            set body ''
+    end
+    http_response_headers "$code" "$reason" "$content_type" (http_byte_length "$body") $argv[5..-1]
     if test "$method" != HEAD
         printf '%s' "$body"
     end
@@ -54,9 +59,16 @@ function http_response_headers --no-scope-shadowing --argument-names code reason
 
     printf '%s %s %s\r\n' "$response_version" "$code" "$reason"
     printf 'Date: %s\r\nServer: fishy\r\n' "$dates[1]"
-    printf 'Content-Type: %s\r\nContent-Length: %s\r\nConnection: close\r\n' "$content_type" "$content_length"
-    if test "$code" = 405
-        printf 'Allow: GET, HEAD\r\n'
+    printf 'Content-Type: %s\r\n' "$content_type"
+    if not contains -- "$code" 204 304
+        printf 'Content-Length: %s\r\n' "$content_length"
+    end
+    printf 'Connection: close\r\n'
+    if test "$code" = 405; or test "$code" = 204 -a "$method" = OPTIONS
+        printf 'Allow: %s\r\n' "$allow"
+    end
+    if set -q argv[5]
+        printf '%s\r\n' $argv[5..-1]
     end
     printf '\r\n'
 end
@@ -65,6 +77,7 @@ function http_handle_request
     set -l response_version HTTP/1.1
     set -l method -
     set -l request_target -
+    set -l allow 'GET, HEAD, OPTIONS'
     set -l line_limit 8192
     set -l header_limit 32768
     set -l header_count_limit 100
@@ -105,6 +118,7 @@ function http_handle_request
     set -l host
     set -l content_length
     set -l transfer_encoding
+    set -g req_headers
     while true
         set -l line (http_read_line "$line_limit")
         switch $status
@@ -130,21 +144,22 @@ function http_handle_request
             http_respond 400 'Bad Request'
             return
         end
-        switch (string lower -- "$header[1]")
+        set -l name (string lower -- "$header[1]")
+        set -l value (string trim --chars ' '\t -- "$header[2]")
+        set -a req_headers "$name: $value"
+        switch "$name"
             case host
-                set -l host_value (string trim --chars ' '\t -- "$header[2]")
-                if set -q host[1]; or not string match --quiet --regex "^$authority_pattern\z" -- "$host_value"
+                if set -q host[1]; or not string match --quiet --regex "^$authority_pattern\z" -- "$value"
                     http_respond 400 'Bad Request'
                     return
                 end
-                set host "$host_value"
+                set host "$value"
             case content-length
-                set -l length_value (string trim --chars ' '\t -- "$header[2]")
-                if set -q content_length[1]; or not string match --quiet --regex '^[0-9]+$' -- "$length_value"
+                if set -q content_length[1]; or not string match --quiet --regex '^[0-9]+$' -- "$value"
                     http_respond 400 'Bad Request'
                     return
                 end
-                set content_length (string replace --regex '^0+(?=[0-9])' '' -- "$length_value")
+                set content_length (string replace --regex '^0+(?=[0-9])' '' -- "$value")
             case transfer-encoding
                 set transfer_encoding present
         end
@@ -186,26 +201,64 @@ function http_handle_request
     end
 
     switch "$method"
-        case GET HEAD
-            if not string match --quiet --regex '^/[^#]*$' -- "$target"
-                http_respond 400 'Bad Request'
-                return
-            end
-            set -l parts (string split --max 1 '?' -- "$target")
-            if test "$parts[1]" = /health
-                http_respond 200 OK 'text/plain; charset=utf-8' ok\n
-            else
-                set -l public_dir "$FISHY_ROOT"
-                if test -z "$public_dir"
-                    set public_dir (path dirname -- (status filename))/../public
-                end
-                http_serve_static "$public_dir" "$parts[1]"
-            end
-        case POST PUT PATCH DELETE OPTIONS CONNECT TRACE
-            http_respond 405 'Method Not Allowed'
+        case GET HEAD POST PUT PATCH DELETE OPTIONS CONNECT TRACE
         case '*'
             http_respond 501 'Not Implemented'
+            return
     end
+    if test "$method" = OPTIONS -a "$target" = '*'
+        set allow 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS'
+        http_respond 204 'No Content'
+        return
+    end
+
+    if not string match --quiet --regex '^/[^#]*$' -- "$target"
+        if contains -- "$method" GET HEAD
+            http_respond 400 'Bad Request'
+        else
+            http_respond 405 'Method Not Allowed'
+        end
+        return
+    end
+    set -l parts (string split --max 1 '?' -- "$target")
+    if test "$parts[1]" = /health
+        switch "$method"
+            case GET HEAD
+                http_respond 200 OK 'text/plain; charset=utf-8' ok\n
+            case OPTIONS
+                http_respond 204 'No Content'
+            case '*'
+                http_respond 405 'Method Not Allowed'
+        end
+        return
+    end
+
+    if string match --quiet --regex --ignore-case '%(?:[01][0-9a-f]|7f)' -- "$parts[1]"
+        http_respond 400 'Bad Request'
+        return
+    end
+    set -l decoded (string unescape --style=url -- "$parts[1]")
+    if not set -q decoded[1]
+        http_respond 400 'Bad Request'
+        return
+    end
+    if string match --quiet --regex '/\.\.(?:/|\z)' -- "$decoded"
+        http_respond 404 'Not Found'
+        return
+    end
+
+    if test -d "$fishy_lib/../pages"; and http_serve_page "$decoded" "$parts[2]"
+        return 0
+    end
+    if not contains -- "$method" GET HEAD OPTIONS
+        http_respond 405 'Method Not Allowed'
+        return
+    end
+    set -l public_dir "$FISHY_ROOT"
+    if test -z "$public_dir"
+        set public_dir "$fishy_lib/../public"
+    end
+    http_serve_static "$public_dir" "$decoded"
 end
 
 http_handle_request
