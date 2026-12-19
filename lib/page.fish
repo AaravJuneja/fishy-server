@@ -87,6 +87,16 @@ function json_string --argument-names value
     printf '"%s"' "$escaped[1]"
 end
 
+function html_escape --argument-names text
+    set -l value "$text"X
+    for pair in '& &amp;' '< &lt;' '> &gt;' '" &quot;' "' &#39;" '{ &#123;'
+        set -l entity (string split ' ' -- "$pair")
+        set value "$(string replace --all -- "$entity[1]" "$entity[2]" "$value")"
+    end
+    set value (string split --right --max 1 X -- "$value")
+    printf '%s' "$value[1]"
+end
+
 function render_template --argument-names file
     test (math "( "(count $argv)" - 1 ) % 2") -eq 0; or return 2
     set -l template (string collect --no-trim-newlines --allow-empty < "$file")
@@ -94,13 +104,8 @@ function render_template --argument-names file
     set template "$template"X
     set -e argv[1]
     while set -q argv[1]
-        set -l value "$argv[2]"X
-        for pair in '& &amp;' '< &lt;' '> &gt;' '" &quot;' "' &#39;" '{ &#123;'
-            set -l entity (string split ' ' -- "$pair")
-            set value "$(string replace --all -- "$entity[1]" "$entity[2]" "$value")"
-        end
-        set value (string split --right --max 1 X -- "$value")
-        set template "$(string replace --all -- "{{$argv[1]}}" "$value[1]" "$template")"
+        set -l value (html_escape "$argv[2]" | string collect --no-trim-newlines --allow-empty)
+        set template "$(string replace --all -- "{{$argv[1]}}" "$value" "$template")"
         set -e argv[1..2]
     end
     set template (string split --right --max 1 X -- "$template")

@@ -66,7 +66,7 @@ function fishy_explain --argument-names checkout target
     end
     set -l FISHY_ACCESS_LOG "$checkout/state/access.log"
     set -l FISHY_ERROR_LOG "$checkout/state/error.log"
-    set -l files (http_static_path "$public_dir" "$decoded" | string split0)
+    set -l files (http_static_path "$public_dir" "$decoded" "$checkout/state/storage" | string split0)
     if set -q files[2]
         printf 'File: %s\nAllow: GET, HEAD, OPTIONS\n' (string escape -- "$files[2]")
         return 0

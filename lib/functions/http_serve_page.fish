@@ -3,6 +3,7 @@ function http_serve_page --no-scope-shadowing --argument-names decoded raw_query
     set -l page (http_page_path "$fishy_lib/../pages" "$route" | string split0); or return 1
 
     source "$fishy_lib/page.fish"
+    source "$fishy_lib/storage.fish"
     set -g req_method "$method"
     set -g req_path "$route"
     set -g req_body ''

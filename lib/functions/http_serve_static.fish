@@ -1,5 +1,5 @@
 function http_serve_static --no-scope-shadowing --argument-names public_dir decoded
-    set -l files (http_static_path "$public_dir" "$decoded" | string split0)
+    set -l files (http_static_path "$public_dir" "$decoded" "$fishy_lib/../state/storage" | string split0)
     if not set -q files[2]
         http_respond 404 'Not Found'
         return

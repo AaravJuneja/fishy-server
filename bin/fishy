@@ -20,6 +20,21 @@ set -l checkout (path resolve --null-out -- (path dirname -- (status filename))/
 set -l fish_path "$(status fish-path)"
 set -l handler "$checkout/lib/handler.fish"
 
+if test "$argv[1]" = journal
+    set -l usage 'Usage: fishy journal TEXT'
+    argparse --name 'fishy journal' --max-args 1 h/help -- $argv[2..-1]
+    or exit 2
+    if set -q _flag_help
+        printf '%s\n' "$usage" '' 'Append an entry to the build journal at /journal.'
+        exit 0
+    end
+    test -n "$argv[1]"; or fishy_error "$usage"
+    set -p fish_function_path "$checkout/lib/functions"
+    source "$checkout/lib/storage.fish"
+    journal_append "$argv[1]"; or fishy_error 'Could not append a journal entry.'
+    exit 0
+end
+
 if contains -- "$argv[1]" routes explain
     set -l subcommand "$argv[1]"
     set -l usage 'Usage: fishy routes'
@@ -100,6 +115,7 @@ if set -q _flag_help
     printf '%s\n' 'Usage: fishy [OPTIONS]' \
         '       fishy routes' \
         '       fishy explain PATH' \
+        '       fishy journal TEXT' \
         '       fishy replay [--profile OUT] FILE' \
         '       fishy replay [--profile OUT] --route PATH' '' \
         '  --port PORT                TCP port (default: 8080)' \
